@@ -4,8 +4,9 @@ use iced::widget::{Column, button, column, container, row, scrollable, slider, s
 use iced::{Alignment, Background, Border, Center, Color, Fill, Length, Task, Theme};
 use lucide_icons::LUCIDE_FONT_BYTES;
 use lucide_icons::iced::{
-    icon_folder, icon_pause, icon_play, icon_plus, icon_repeat, icon_repeat_1, icon_repeat_off,
-    icon_shuffle, icon_skip_back, icon_skip_forward, icon_trash, icon_volume_2,
+    icon_arrow_down, icon_arrow_up, icon_folder, icon_pause, icon_play, icon_plus, icon_repeat,
+    icon_repeat_1, icon_repeat_off, icon_shuffle, icon_skip_back, icon_skip_forward, icon_trash,
+    icon_volume_2,
 };
 // use rodio::{Decoder, MixerDeviceSink, source::Source};
 
@@ -26,7 +27,8 @@ enum Message {
     AddToPlaylist(Option<PathBuf>),
     AddFolderToPlaylist(Vec<PathBuf>),
     RemoveFromPlaylist(usize),
-    MoveSong(usize, usize),
+    MoveSongUp(usize),
+    MoveSongDown(usize),
     PauseSong,
     NextSong,
     PreviousSong,
@@ -79,8 +81,15 @@ impl App {
             Message::AddFolderToPlaylist(songs) => {
                 self.playlist.extend(songs);
             }
-            Message::MoveSong(from, to) => {
-                self.playlist.swap(from, to);
+            Message::MoveSongUp(idx) => {
+                if idx != 0 {
+                    self.playlist.swap(idx, idx - 1);
+                }
+            }
+            Message::MoveSongDown(idx) => {
+                if idx < self.playlist.len() - 1 {
+                    self.playlist.swap(idx, idx + 1);
+                }
             }
             Message::NextSong => {
                 if !self.playlist.is_empty() {
@@ -150,6 +159,30 @@ impl App {
                 )
                 .width(Length::Fill)
                 .on_press(Message::SongChosen(idx)),
+                column![
+                    button(
+                        icon_arrow_up()
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .height(Fill)
+                            .width(Fill)
+                    )
+                    .width(50)
+                    .height(Fill)
+                    .on_press(Message::MoveSongUp(idx)),
+                    button(
+                        icon_arrow_down()
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .height(Fill)
+                            .width(Fill)
+                    )
+                    .width(50)
+                    .height(Fill)
+                    .on_press(Message::MoveSongDown(idx))
+                ]
+                .spacing(8)
+                .height(50),
                 button(
                     icon_trash()
                         .align_x(Alignment::Center)
@@ -172,7 +205,7 @@ impl App {
             list = list.push(wrapped);
         }
 
-        let playlist_wiget = scrollable(list).height(Length::Fill);
+        let playlist_wiget = scrollable(list).height(Length::Fill).spacing(10);
 
         let footer_row = row![
             button(icon_skip_back()).on_press(Message::PreviousSong),
