@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::BufReader;
 use std::path::PathBuf;
 
 use iced::widget::{Column, button, column, container, row, scrollable, slider, space, text};
@@ -8,7 +10,7 @@ use lucide_icons::iced::{
     icon_repeat_1, icon_repeat_off, icon_shuffle, icon_skip_back, icon_skip_forward, icon_trash,
     icon_volume_2,
 };
-// use rodio::{Decoder, MixerDeviceSink, source::Source};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
 
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "aac"];
 
@@ -50,16 +52,77 @@ struct App {
     playlist: Vec<PathBuf>,
     song_playing: bool,
     repeat_type: RepeatType,
+    player: Player,
+    _device_sink: MixerDeviceSink,
+    shuffle_seed: u64,
 }
 
 impl App {
     fn new() -> Self {
+        let sink_handle = DeviceSinkBuilder::open_default_sink().unwrap();
+        let player = Player::connect_new(sink_handle.mixer());
+        player.pause();
+
         App {
             current_song: 0,
             current_volume: 100,
             playlist: vec![],
             song_playing: false,
             repeat_type: RepeatType::None,
+            player,
+            _device_sink: sink_handle,
+            shuffle_seed: 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+
+    fn next_shuffle_index(&mut self) -> usize {
+        if self.playlist.len() <= 1 {
+            return 0;
+        }
+        // Простий детермінований LCG без додаткових залежностей
+        self.shuffle_seed = self
+            .shuffle_seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1);
+        let mut idx = (self.shuffle_seed as usize) % self.playlist.len();
+        if idx == self.current_song {
+            idx = (idx + 1) % self.playlist.len();
+        }
+        idx
+    }
+
+    fn load_and_play(&mut self, index: usize, autoplay: bool) {
+        let Some(path) = self.playlist.get(index).cloned() else {
+            self.player.stop();
+            self.song_playing = false;
+            return;
+        };
+
+        self.current_song = index;
+        self.player.clear();
+
+        match File::open(&path) {
+            Ok(file) => match Decoder::new(BufReader::new(file)) {
+                Ok(source) => {
+                    self.player.append(source);
+                    self.player.set_volume(self.current_volume as f32 / 100.0);
+                    if autoplay {
+                        self.player.play();
+                        self.song_playing = true;
+                    } else {
+                        self.player.pause();
+                        self.song_playing = false;
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Failed to decode {:?}: {err}", path);
+                    self.song_playing = false;
+                }
+            },
+            Err(err) => {
+                eprintln!("Failed to open {:?}: {err}", path);
+                self.song_playing = false;
+            }
         }
     }
 
@@ -72,45 +135,124 @@ impl App {
                 return Task::perform(pick_audio_folder(), Message::AddFolderToPlaylist);
             }
             Message::AddToPlaylist(Some(song_path)) => {
+                let was_empty = self.playlist.is_empty();
                 self.playlist.push(song_path);
+                if was_empty {
+                    self.load_and_play(0, self.song_playing);
+                }
             }
             Message::AddToPlaylist(None) => {}
             Message::VolumeSliderChange(value) => {
                 self.current_volume = value;
+                self.player.set_volume(value as f32 / 100.0);
             }
             Message::AddFolderToPlaylist(songs) => {
+                if songs.is_empty() {
+                    return Task::none();
+                }
+                let was_empty = self.playlist.is_empty();
                 self.playlist.extend(songs);
+                if was_empty {
+                    self.load_and_play(0, self.song_playing);
+                }
             }
             Message::MoveSongUp(idx) => {
-                if idx != 0 {
+                if idx > 0 && idx < self.playlist.len() {
                     self.playlist.swap(idx, idx - 1);
+                    if self.current_song == idx {
+                        self.current_song = idx - 1;
+                    } else if self.current_song == idx - 1 {
+                        self.current_song = idx;
+                    }
                 }
             }
             Message::MoveSongDown(idx) => {
-                if idx < self.playlist.len() - 1 {
+                if idx + 1 < self.playlist.len() {
                     self.playlist.swap(idx, idx + 1);
+                    if self.current_song == idx {
+                        self.current_song = idx + 1;
+                    } else if self.current_song == idx + 1 {
+                        self.current_song = idx;
+                    }
                 }
             }
             Message::NextSong => {
-                if !self.playlist.is_empty() {
-                    self.current_song = (self.current_song + 1) % self.playlist.len();
+                if self.playlist.is_empty() {
+                    return Task::none();
+                }
+                let next_idx = match self.repeat_type {
+                    RepeatType::Song => self.current_song,
+                    RepeatType::Shufle => self.next_shuffle_index(),
+                    RepeatType::Playlist => (self.current_song + 1) % self.playlist.len(),
+                    RepeatType::None => {
+                        if self.current_song + 1 < self.playlist.len() {
+                            self.current_song + 1
+                        } else {
+                            self.player.stop();
+                            self.song_playing = false;
+                            return Task::none();
+                        }
+                    }
+                };
+                self.load_and_play(next_idx, true);
+            }
+            Message::PauseSong => {
+                if self.playlist.is_empty() {
+                    return Task::none();
+                }
+                if self.player.empty() {
+                    self.load_and_play(self.current_song, true);
+                } else if self.song_playing {
+                    self.player.pause();
+                    self.song_playing = false;
+                } else {
+                    self.player.play();
+                    self.song_playing = true;
                 }
             }
-            Message::PauseSong => self.song_playing = !self.song_playing,
             Message::PreviousSong => {
-                if !self.playlist.is_empty() {
-                    self.current_song = if self.current_song != 0 {
-                        self.current_song - 1
-                    } else {
-                        self.playlist.len() - 1
-                    };
+                if self.playlist.is_empty() {
+                    return Task::none();
                 }
+                let prev_idx = match self.repeat_type {
+                    RepeatType::Song => self.current_song,
+                    RepeatType::Shufle => self.next_shuffle_index(),
+                    RepeatType::Playlist | RepeatType::None => {
+                        if self.current_song > 0 {
+                            self.current_song - 1
+                        } else {
+                            self.playlist.len() - 1
+                        }
+                    }
+                };
+                self.load_and_play(prev_idx, true);
             }
             Message::RemoveFromPlaylist(index) => {
-                let _ = self.playlist.remove(index);
+                if index >= self.playlist.len() {
+                    return Task::none();
+                }
+                let removing_current = index == self.current_song;
+                self.playlist.remove(index);
+
+                if self.playlist.is_empty() {
+                    self.current_song = 0;
+                    self.player.stop();
+                    self.song_playing = false;
+                } else if removing_current {
+                    let next_idx = index.min(self.playlist.len() - 1);
+                    self.load_and_play(next_idx, self.song_playing);
+                } else if index < self.current_song {
+                    self.current_song -= 1;
+                }
             }
-            Message::SongChosen(index) => self.current_song = index,
-            Message::ChangeRepeatType(r_type) => self.repeat_type = r_type,
+            Message::SongChosen(index) => {
+                if index < self.playlist.len() {
+                    self.load_and_play(index, true);
+                }
+            }
+            Message::ChangeRepeatType(r_type) => {
+                self.repeat_type = r_type;
+            }
         }
 
         Task::none()
@@ -142,23 +284,16 @@ impl App {
 
         for (idx, title) in self.playlist.iter().enumerate() {
             let is_selected = self.current_song == idx;
+            let label = title
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Unknown")
+                .to_string();
 
             let item = row![
-                button(
-                    row![
-                        text(
-                            title
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("Unknown")
-                                .to_string()
-                        )
-                        .width(Length::Fill)
-                    ]
-                    .padding(8),
-                )
-                .width(Length::Fill)
-                .on_press(Message::SongChosen(idx)),
+                button(row![text(label).width(Length::Fill)].padding(8))
+                    .width(Length::Fill)
+                    .on_press(Message::SongChosen(idx)),
                 column![
                     button(
                         icon_arrow_up()
@@ -196,11 +331,18 @@ impl App {
             ]
             .spacing(8);
 
-            let wrapped = if is_selected {
-                container(item).width(Length::Fill)
-            } else {
-                container(item).width(Length::Fill)
-            };
+            let wrapped = container(item)
+                .width(Length::Fill)
+                .style(move |theme: &Theme| container::Style {
+                    background: is_selected
+                        .then(|| Background::Color(theme.extended_palette().primary.weak.color)),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                });
 
             list = list.push(wrapped);
         }
@@ -218,7 +360,7 @@ impl App {
             button(icon_skip_forward()).on_press(Message::NextSong),
             space::horizontal(),
             icon_volume_2(),
-            slider(0..=100, self.current_volume, Message::VolumeSliderChange,).width(50),
+            slider(0..=100, self.current_volume, Message::VolumeSliderChange).width(50),
             button(match self.repeat_type {
                 RepeatType::Playlist => icon_repeat(),
                 RepeatType::Song => icon_repeat_1(),
