@@ -2,13 +2,20 @@ use std::path::PathBuf;
 
 use iced::widget::{Column, button, column, container, row, scrollable, slider, space, text};
 use iced::{Alignment, Background, Border, Center, Color, Fill, Length, Task, Theme};
+use lucide_icons::LUCIDE_FONT_BYTES;
+use lucide_icons::iced::{
+    icon_folder, icon_pause, icon_play, icon_plus, icon_repeat, icon_repeat_1, icon_repeat_off,
+    icon_shuffle, icon_skip_back, icon_skip_forward, icon_trash, icon_volume_2,
+};
 // use rodio::{Decoder, MixerDeviceSink, source::Source};
 
-const VOLUME_STEP: u8 = 5;
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "aac"];
 
 fn main() -> iced::Result {
-    iced::run(App::update, App::view)
+    iced::application(App::default, App::update, App::view)
+        .font(LUCIDE_FONT_BYTES)
+        .title("Music Player")
+        .run()
 }
 
 #[derive(Debug, Clone)]
@@ -23,9 +30,16 @@ enum Message {
     PauseSong,
     NextSong,
     PreviousSong,
-    VolumeUp,
-    VolumeDown,
     VolumeSliderChange(u8),
+    ChangeRepeatType(RepeatType),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum RepeatType {
+    Playlist,
+    Song,
+    Shufle,
+    None,
 }
 
 struct App {
@@ -33,6 +47,7 @@ struct App {
     current_volume: u8,
     playlist: Vec<PathBuf>,
     song_playing: bool,
+    repeat_type: RepeatType,
 }
 
 impl App {
@@ -42,6 +57,7 @@ impl App {
             current_volume: 100,
             playlist: vec![],
             song_playing: false,
+            repeat_type: RepeatType::None,
         }
     }
 
@@ -85,10 +101,7 @@ impl App {
                 let _ = self.playlist.remove(index);
             }
             Message::SongChosen(index) => self.current_song = index,
-            Message::VolumeDown => {
-                self.current_volume = self.current_volume.saturating_sub(VOLUME_STEP)
-            }
-            Message::VolumeUp => self.current_volume = (self.current_volume + VOLUME_STEP).min(100),
+            Message::ChangeRepeatType(r_type) => self.repeat_type = r_type,
         }
 
         Task::none()
@@ -99,8 +112,8 @@ impl App {
 
         let top_bar_row = row![
             text("Music Player").width(120).size(20),
-            button("Add song").on_press(Message::OpenFilePicker),
-            button("Add folder").on_press(Message::OpenFolderPicker)
+            button(icon_plus()).on_press(Message::OpenFilePicker),
+            button(icon_folder()).on_press(Message::OpenFolderPicker)
         ]
         .width(Fill)
         .spacing(10)
@@ -121,21 +134,34 @@ impl App {
         for (idx, title) in self.playlist.iter().enumerate() {
             let is_selected = self.current_song == idx;
 
-            let item = button(
-                row![
-                    text(
-                        title
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Unknown")
-                            .to_string()
-                    )
-                    .width(Length::Fill)
-                ]
-                .padding(8),
-            )
-            .width(Length::Fill)
-            .on_press(Message::SongChosen(idx));
+            let item = row![
+                button(
+                    row![
+                        text(
+                            title
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Unknown")
+                                .to_string()
+                        )
+                        .width(Length::Fill)
+                    ]
+                    .padding(8),
+                )
+                .width(Length::Fill)
+                .on_press(Message::SongChosen(idx)),
+                button(
+                    icon_trash()
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .height(Fill)
+                        .width(Fill)
+                )
+                .width(50)
+                .height(Fill)
+                .on_press(Message::RemoveFromPlaylist(idx))
+            ]
+            .spacing(8);
 
             let wrapped = if is_selected {
                 container(item).width(Length::Fill)
@@ -149,14 +175,38 @@ impl App {
         let playlist_wiget = scrollable(list).height(Length::Fill);
 
         let footer_row = row![
-            button("|<").on_press(Message::PreviousSong),
-            button("Play").on_press(Message::PauseSong),
-            button(">|").on_press(Message::NextSong),
+            button(icon_skip_back()).on_press(Message::PreviousSong),
+            button(if self.song_playing {
+                icon_pause()
+            } else {
+                icon_play()
+            })
+            .on_press(Message::PauseSong),
+            button(icon_skip_forward()).on_press(Message::NextSong),
             space::horizontal(),
-            text("volume"),
+            icon_volume_2(),
             slider(0..=100, self.current_volume, Message::VolumeSliderChange,).width(50),
-            button("Repeat"),
-            button("Shufle")
+            button(match self.repeat_type {
+                RepeatType::Playlist => icon_repeat(),
+                RepeatType::Song => icon_repeat_1(),
+                _ => icon_repeat_off(),
+            })
+            .on_press(Message::ChangeRepeatType(match self.repeat_type {
+                RepeatType::None | RepeatType::Shufle => RepeatType::Playlist,
+                RepeatType::Playlist => RepeatType::Song,
+                RepeatType::Song => RepeatType::None,
+            })),
+            button(
+                icon_shuffle().color(if self.repeat_type == RepeatType::Shufle {
+                    Color::from_rgb(0.11, 0.73, 0.33)
+                } else {
+                    Color::from_rgb(0.5, 0.5, 0.5)
+                })
+            )
+            .on_press(Message::ChangeRepeatType(match self.repeat_type {
+                RepeatType::None | RepeatType::Playlist | RepeatType::Song => RepeatType::Shufle,
+                RepeatType::Shufle => RepeatType::None,
+            })),
         ]
         .width(Fill)
         .spacing(10)
